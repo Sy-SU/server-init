@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Set author identity for one repository, never for every user or repo.
+set -euo pipefail
+if [[ $# -ne 2 || -z "$1" || -z "$2" ]]; then
+    echo 'Usage: gpu-git-id "Your Name" "you@example.com"' >&2
+    exit 2
+fi
+git rev-parse --git-dir >/dev/null
+git config --local user.name "$1"
+git config --local user.email "$2"
+echo 'Git author identity saved for this repository.'

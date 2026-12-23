@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Run a named shell or a Codex session on a separate socket.
+set -euo pipefail
+base="$HOME/.local/share/server-init"
+. "$base/env.sh"
+if ! command -v tmux >/dev/null; then
+    echo 'tmux is unavailable. Run the full installer first.' >&2
+    exit 1
+fi
+cmd=(tmux -L server-init -f "$base/tmux.conf")
+if [[ "${1:-}" == ls ]]; then
+    exec "${cmd[@]}" list-sessions
+fi
+pane=shell
+if [[ "${1:-}" == --codex ]]; then
+    pane=codex
+    shift
+fi
+session=${1:-work}
+if [[ $# -gt 1 || ! "$session" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ]]; then
+    echo 'Supply a session name using letters, digits, hyphens and underscores.' >&2
+    exit 2
+fi
+if [[ -n "${TMUX:-}" ]]; then
+    echo 'Detach first with Ctrl-b d, or run codex directly in the current session.' >&2
+    exit 1
+fi
+if "${cmd[@]}" has-session -t "=$session" 2>/dev/null; then
+    exec "${cmd[@]}" attach-session -t "=$session"
+fi
+if [[ "$pane" == codex ]]; then
+    [[ -x "$base/bin/codex" ]] || { echo 'Run the Codex installer first.' >&2; exit 1; }
+    exec "${cmd[@]}" new-session -s "$session" /bin/bash -c '. "$HOME/.local/share/server-init/env.sh"; exec "$HOME/.local/share/server-init/bin/codex"'
+fi
+exec "${cmd[@]}" new-session -s "$session" /bin/bash -i

@@ -16,7 +16,10 @@ HERE = Path(__file__).resolve().parent
 
 def pack(out, source, kind):
     with tarfile.open(fileobj=out, mode='w|') as tar:
-        files = ['install.sh', 'server_init.py', 'mihomo/LICENSE', 'mihomo/LICENSE.metacubexd',
+        files = ['install.sh', 'server_init.py', 'codex/release.json', 'codex/gpu-codex',
+                 'git/gpu-git-id', 'tmux/tmux.conf', 'tmux/gpu-tmux', 'bashrc/env.sh', 'bashrc/hook.sh',
+                 'git/linux-64.lock', 'git/linux-aarch64.lock', 'tmux/linux-64.lock', 'tmux/linux-aarch64.lock',
+                 'mihomo/LICENSE', 'mihomo/LICENSE.metacubexd',
                  'mihomo/SHA256SUMS', 'mihomo/metacubexd-v1.281.1.tgz', 'mihomo/mihomo-src-v1.19.35.tar.gz']
         for name, count in [('amd64-compatible', 5), ('arm64', 4)]:
             files.extend(f'mihomo/dist/mihomo-linux-{name}-v1.19.35.gz.{i:02d}' for i in range(count))
@@ -44,7 +47,9 @@ def main():
     p.add_argument('--replace', action='store_true')
     p.add_argument('--proxy-only', action='store_true')
     p.add_argument('--no-rc', action='store_true')
-    p.add_argument('--tools', action='store_true')
+    p.add_argument('--system-tools', '--tools', action='store_true')
+    for component in ('codex', 'git', 'tmux'):
+        p.add_argument('--skip-' + component, action='store_true')
     a = p.parse_args()
     if not shutil.which('ssh'):
         p.error('OpenSSH client required')
@@ -76,7 +81,7 @@ def main():
                 p.error('HTTPS subscription required')
             data, kind = url.encode(), '--url-file'
         opts += [kind, 'input.private']
-    for flag in ['replace', 'proxy-only', 'no-rc', 'tools']:
+    for flag in ['replace', 'proxy-only', 'no-rc', 'system-tools', 'skip-codex', 'skip-git', 'skip-tmux']:
         if getattr(a, flag.replace('-', '_')):
             opts.append('--' + flag)
     remote = ('set -eu; umask 077; d=$(mktemp -d); '

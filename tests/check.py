@@ -64,6 +64,10 @@ def test():
         deploy.pack(buf, b'placeholder', '--nodes')
         buf.seek(0)
         with tarfile.open(fileobj=buf) as tar:
+            for filename in ('codex/release.json', 'git/linux-64.lock', 'git/linux-aarch64.lock',
+                             'tmux/gpu-tmux', 'codex/gpu-codex', 'git/gpu-git-id', 'tmux/tmux.conf',
+                             'tmux/linux-64.lock', 'tmux/linux-aarch64.lock', 'bashrc/env.sh', 'bashrc/hook.sh'):
+                assert tar.extractfile(filename).read() == (ROOT/filename).read_bytes()
             assert tar.getmember('input.private').mode == 0o600
             assert tar.extractfile('input.private').read() == b'placeholder'
             assert not any('.git' in n or '..' in n for n in tar.getnames())
@@ -94,11 +98,11 @@ def test():
                 assert request(c['external-controller'], '/ui/') == 200
                 assert request('127.0.0.1:'+str(c['mixed-port']), si.PROBE) == 407
                 assert not si.CLI.exists()
-                assert all(q.stat().st_mode & 0o077 == 0 for q in (si.CFG,si.ENV,si.LOG,si.DATA))
+                assert all(q.stat().st_mode & 0o077 == 0 for q in (si.CFG,si.ENV,si.LOG,si.DATA,si.BASE/'proxy.sh'))
                 assert c['secret'] not in (base/'.bashrc').read_text()
                 run('install','--proxy-only')
                 assert p == si.alive()
-                assert (base/'.bashrc').read_text().count(si.RC_LINE) == 1
+                assert (base/'.bashrc').read_text().count((ROOT/'bashrc/hook.sh').read_text().strip()) == 1
                 with socket.socket() as s:
                     s.bind(('127.0.0.1',0))
                     s.listen()
@@ -124,7 +128,7 @@ def test():
                 install.assert_not_called()
             print('PASS: failed network check prevents Codex installation')
             try:
-                si.install_codex(c, base, si.TARGETS[si.platform.machine()], nodes)
+                si.install_codex(c, base, nodes)
             except si.Failure as exc:
                 assert 'SHA-256' in str(exc)
             else:

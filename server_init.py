@@ -31,19 +31,13 @@ MH = BIN / 'mihomo'
 CLI = BIN / 'codex'
 HOST = '127.0.0.1'
 PROBE = 'https://github.com/robots.txt'
-MVER, CVER = '1.19.35', '0.180.0'
+MVER = '1.19.35'
 UI = 'metacubexd-v1.281.1.tgz'
 UI_SHA = 'fc9da9bdeebfad817584379cb955d38188417a961e3ba2f0a345de1cdf9b0b1e'
-# label, chunk count, release SHA-256, Codex arch and release SHA-256
 TARGETS = {
-    'x86_64': ('amd64-compatible', 5,
-               '798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f',
-               'x86_64', '5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008'),
-    'aarch64': ('arm64', 4,
-                'c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94',
-                'aarch64', '4ed8e88d543f90fb5d695303f739f3ec50a515cf1d8cf04f6c24e3d5c9b7409c'),
+    'x86_64': ('amd64-compatible', 5, '798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f'),
+    'aarch64': ('arm64', 4, 'c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94'),
 }
-RC_LINE = '[ ! -r "$HOME/.local/share/server-init/env.sh" ] || . "$HOME/.local/share/server-init/env.sh"  # server-init'
 PROXY_KEYS = ('http_proxy', 'https_proxy', 'all_proxy', 'no_proxy')
 
 
@@ -217,17 +211,17 @@ def environment(c=None):
 
 
 def write_env(c, rc):
-    lines = ['# Generated locally. Contains proxy credentials. Do not share.',
-             'case ":$PATH:" in *":$HOME/.local/share/server-init/bin:"*) ;;',
-             '  *) export PATH="$HOME/.local/share/server-init/bin:$PATH" ;; esac']
+    lines = ['# Private, machine-generated credentials. Never share.']
     for key, value in proxy_env(c).items():
         lines.append('export ' + key + '=' + shlex.quote(value))
-    save(ENV, '\n'.join(lines) + '\n')
+    save(BASE/'proxy.sh', '\n'.join(lines) + '\n')
+    save(ENV, (ROOT/'bashrc/env.sh').read_bytes())
+    hook = (ROOT/'bashrc/hook.sh').read_text().strip()
     if rc:
         bashrc = Path.home()/'.bashrc'
-        if not bashrc.exists() or RC_LINE.encode() not in bashrc.read_bytes().splitlines():
+        if not bashrc.exists() or hook.encode() not in bashrc.read_bytes().splitlines():
             with bashrc.open('a') as f:
-                f.write('\n' + RC_LINE + '\n')
+                f.write('\n' + hook + '\n')
 
 
 def control(c, path):
@@ -304,13 +298,19 @@ def start(c):
 
 def run_download(c, url, path, timeout, retries):
     # Use the environment so local credentials never appear in the command line.
-    ret = subprocess.run(['curl', '-q', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
-                           '--noproxy', '', '--connect-timeout', '10', '--max-time', str(timeout),
-                           '--retry', str(retries), '--output', str(path), url],
-                          env=environment(c), stderr=subprocess.PIPE).returncode
-    if ret == 60:
-        raise Failure('HTTPS 证书验证失败。请检查系统时钟、CA 证书及可信网络设置。')
-    return ret == 0
+    for attempt in range(retries + 1):
+        ret = subprocess.run(['curl', '-q', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+                              '--noproxy', '', '--connect-timeout', '20', '--max-time', str(timeout),
+                              '--output', str(path), url],
+                             env=environment(c), stderr=subprocess.PIPE).returncode
+        if ret == 0:
+            return True
+        if ret == 60:
+            raise Failure('HTTPS 证书验证失败。请检查系统时钟、CA 证书及可信网络设置。')
+        if ret not in (5, 6, 7, 16, 18, 22, 28, 35, 52, 55, 56, 92, 97) or attempt == retries:
+            break
+        time.sleep(2 ** attempt)
+    return False
 
 
 def check_net(c):
@@ -324,19 +324,22 @@ def check_net(c):
     raise Failure('代理访问 GitHub 失败，已停止后续下载。可用面板检查节点，再重跑安装。')
 
 
-def install_codex(c, tmp, target, local=None):
-    arch, sha = target[3:]
+def install_codex(c, tmp, local=None):
+    info = json.loads((ROOT/'codex/release.json').read_text())
+    version = info['version']
+    arch = platform.machine()
+    sha = info['sha256'][arch]
     name = f'codex-{arch}-unknown-linux-musl'
-    if not local and CLI.is_file() and (BASE/'codex.json').exists():
+    if not local and CLI.is_file() and (BASE/'codex.json').exists() and tool_version('codex', CLI):
         meta = json.loads((BASE/'codex.json').read_text())
         if meta.get('release') == sha and digest(CLI) == meta.get('binary'):
-            say('✓ 已安装并复核 Codex CLI ' + CVER)
+            say('✓ 已安装并复核 Codex CLI ' + version)
             return
     if local:
         archive = local
     else:
         archive = tmp / (name + '.tar.gz')
-        url = f'https://github.com/openai/codex/releases/download/rust-v{CVER}/' + archive.name
+        url = f'https://github.com/openai/codex/releases/download/rust-v{version}/' + archive.name
         check(run_download(c, url, archive, 600, 2), 'Codex 下载失败，请重试，或使用 --codex-archive 本地文件')
     verify(archive, sha)
     exe = tmp/'codex'
@@ -347,28 +350,120 @@ def install_codex(c, tmp, target, local=None):
             shutil.copyfileobj(f, out)
     exe.chmod(0o700)
     result = subprocess.run([str(exe), '--version'], env=environment(c), capture_output=True, text=True)
-    check(result.returncode == 0 and CVER in result.stdout, 'Codex 版本检查失败')
+    check(result.returncode == 0 and version in result.stdout, 'Codex 版本检查失败')
     put_exe(exe, CLI)
     save(BASE/'codex.json', json.dumps({'binary': digest(CLI), 'release': sha}))
     say('✓ ' + result.stdout.strip())
 
 
-def tools(c, enabled):
-    missing = [name for name in ('git', 'tmux') if not shutil.which(name)]
-    if not missing:
-        say('✓ Git 和 tmux 已可用')
-        return
-    if not enabled:
-        say('可选工具尚缺 ' + ', '.join(missing) + '。Debian/Ubuntu 的 root 用户可加 --tools 安装。')
-        return
-    check(os.geteuid() == 0 and shutil.which('apt-get'), '--tools 需要 root 和 apt-get。代理与 Codex 不受影响。')
-    env = environment(c)
-    env['DEBIAN_FRONTEND'] = 'noninteractive'
-    for cmd in [['apt-get', 'update'], ['apt-get', 'install', '-y', '--no-install-recommends', *missing]]:
-        with (BASE/'apt.log').open('ab') as out:
-            check(subprocess.run(cmd, env=env, stdout=out, stderr=out).returncode == 0,
-                  'apt 操作失败，请检查本地私有 apt.log。代理与 Codex 安装不受影响。')
-    say('✓ 已安装 ' + ', '.join(missing))
+MAMBA_VERSION = '2.10.0-1'
+MAMBA = {
+    'x86_64': ('linux-64', '73ffc9f5294c552c6abf3c647a014e3076a19e6dccd01286302e923a1cba9d1d'),
+    'aarch64': ('linux-aarch64', '5f052d6b83c48b49cadd4a1819600835e8d9d33052879a9b68c9880de90e4b07')
+}
+
+
+def tool_version(name, exe):
+    try:
+        flag = '--version' if name != 'tmux' else '-V'
+        p = subprocess.run([str(exe), flag], capture_output=True, text=True, timeout=15)
+        return p.stdout.strip().splitlines()[0] if p.returncode == 0 and p.stdout.strip() else ''
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+
+
+def find_tool(name):
+    for exe in (BIN/name, shutil.which(name)):
+        if exe and tool_version(name, exe):
+            return str(exe)
+    return None
+
+
+def fetch_verified(c, url, path, sha):
+    if path.is_file() and digest(path) == sha:
+        return path
+    partial = path.with_suffix(path.suffix + '.part')
+    try:
+        check(run_download(c, url, partial, 240, 3), '无法下载 ' + path.name + '，可重跑安装复用缓存。')
+        verify(partial, sha)
+        os.replace(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
+    return path
+
+
+def local_tools(c, missing, tmp):
+    from concurrent.futures import ThreadPoolExecutor
+    arch, msha = MAMBA[platform.machine()]
+    cache = BASE/'downloads'/arch
+    private(cache)
+    name = 'micromamba-' + arch
+    url = f'https://github.com/mamba-org/micromamba-releases/releases/download/{MAMBA_VERSION}/{name}'
+    micro = fetch_verified(c, url, cache/name, msha)
+    micro.chmod(0o700)
+    records = {}
+    for tool in missing:
+        for line in (ROOT/tool/(arch+'.lock')).read_text().splitlines():
+            sha, rel = line.split()
+            sub, filename = rel.split('/')
+            check(sub in (arch, 'noarch') and filename.endswith('.conda') and
+                  records.get(rel, sha) == sha, '依赖清单错误')
+            records[rel] = sha
+
+    def download(rel):
+        return fetch_verified(c, 'https://conda.anaconda.org/conda-forge/' + rel,
+                              cache/Path(rel).name, records[rel])
+
+    say('  通过代理校验并下载 ' + str(len(records)) + ' 个固定版本的软件包')
+    with ThreadPoolExecutor(3) as pool:
+        packages = list(pool.map(download, records))
+    spec = tmp/'explicit.txt'
+    save(spec, '@EXPLICIT\n' + ''.join(p.as_uri() + '#' + sha + '\n' for p, sha in zip(packages, records.values())))
+    # Conda paths may be embedded in the binaries. Do not relocate the prefix.
+    prefix = BASE/('tools-' + secrets.token_hex(6))
+    cmd = [str(micro), 'create', '--offline', '--no-rc', '--no-env', '--always-copy', '-y',
+           '-r', str(tmp/'manager'), '-p', str(prefix), '-f', str(spec)]
+    try:
+        with (BASE/'tools.log').open('wb') as log:
+            status = subprocess.run(cmd, env=environment(), stdout=log, stderr=log).returncode
+        check(status == 0, '本地解包失败，请检查 ~/.local/share/server-init/tools.log')
+        for tool in missing:
+            check(tool_version(tool, prefix/'bin'/tool), '无法运行 ' + tool + '，请检查 glibc 和磁盘空间')
+    except BaseException:
+        if prefix.is_dir():
+            shutil.rmtree(prefix)
+        raise
+    for tool in missing:
+        # Export exactly these tools without shadowing Python, Perl, curl or OpenSSL.
+        path = shlex.quote(str(prefix/'bin'/tool))
+        save(BIN/tool, '#!/bin/sh\nexec ' + path + ' "$@"\n', 0o700)
+
+
+def tools(c, requested, tmp, system=False):
+    missing = [t for t in requested if not find_tool(t)]
+    if missing:
+        say('正在补装 ' + ', '.join(missing))
+        if system:
+            check(os.geteuid() == 0 and shutil.which('apt-get'), '--system-tools 需要 root 和 apt-get。')
+            env = environment(c)
+            env['DEBIAN_FRONTEND'] = 'noninteractive'
+            for cmd in [['apt-get', 'update'], ['apt-get', 'install', '-y', '--no-install-recommends', *missing]]:
+                with (BASE/'apt.log').open('ab') as out:
+                    check(subprocess.run(cmd, env=env, stdout=out, stderr=out).returncode == 0,
+                          'apt 操作失败。请查看私有 apt.log，或去掉 --system-tools 重试。')
+        else:
+            local_tools(c, missing, tmp)
+    for t in requested:
+        exe = find_tool(t)
+        check(exe, f'{t} 安装后检查失败')
+        say('✓ ' + tool_version(t, exe))
+    if 'git' in requested:
+        save(BIN/'gpu-git-id', (ROOT/'git/gpu-git-id').read_bytes(), 0o700)
+    if 'tmux' in requested:
+        save(BASE/'tmux.conf', (ROOT/'tmux/tmux.conf').read_bytes())
+        save(BIN/'gpu-tmux', (ROOT/'tmux/gpu-tmux').read_bytes(), 0o700)
+        if CLI.is_file():
+            save(BIN/'gpu-codex', (ROOT/'codex/gpu-codex').read_bytes(), 0o700)
 
 
 def show(c):
@@ -426,13 +521,26 @@ def setup(args, tmp, target):
     show(c)
     say('[3/4] 验证实际 HTTPS 请求')
     check_net(c)
-    if not args.proxy_only:
-        say('[4/4] 安装固定版本的 Codex CLI')
-        install_codex(c, tmp, target, args.codex_archive)
-        say('首次登录请在加载环境后运行  codex login --device-auth')
-    else:
-        say('[4/4] 只配置代理，跳过 Codex')
-    tools(c, args.tools)
+    if args.proxy_only:
+        say('[4/4] 已按要求仅安装代理和 Shell 环境')
+        return
+    say('[4/4] 配置 Codex、Git 和 tmux')
+    errors = []
+    if not args.skip_codex:
+        try:
+            install_codex(c, tmp, args.codex_archive)
+            say('首次登录请在加载环境后运行  codex login --device-auth')
+        except (Failure, OSError, tarfile.TarError) as exc:
+            errors.append(str(exc) if isinstance(exc, Failure) else 'Codex 安装失败，检查磁盘空间和文件权限')
+    requested = [t for t in ('git', 'tmux') if not getattr(args, 'skip_' + t)]
+    try:
+        tools(c, requested, tmp, args.system_tools)
+    except Failure as exc:
+        errors.append(str(exc))
+    if errors:
+        raise Failure(' / '.join(errors))
+    if CLI.is_file() and 'tmux' in requested:
+        say('使用 gpu-codex 创建或重新连接 Codex 会话，gpu-tmux ls 查看会话。')
 
 
 def main():
@@ -447,7 +555,9 @@ def main():
     inst.add_argument('--api-port', type=int)
     inst.add_argument('--no-rc', action='store_true', help='Do not append a line to ~/.bashrc')
     inst.add_argument('--proxy-only', action='store_true')
-    inst.add_argument('--tools', action='store_true', help='Install missing Git/tmux using apt-get as root')
+    inst.add_argument('--system-tools', '--tools', action='store_true', help='Opt in to apt-get as root for missing Git and tmux')
+    for component in ('codex', 'git', 'tmux'):
+        inst.add_argument('--skip-' + component, action='store_true')
     inst.add_argument('--replace', action='store_true', help='Reconfigure an existing installation')
     inst.add_argument('--codex-archive', type=Path, help='Use the matching official Codex release tarball')
     for cmd in ['start', 'stop', 'status', 'restart', 'check', 'ui-key']:
@@ -480,6 +590,10 @@ def main():
             start(c)
         if args.cmd == 'check':
             check_net(c)
+        if args.cmd in ['status', 'check']:
+            for t in ('codex', 'git', 'tmux'):
+                path = find_tool(t)
+                say(tool_version(t, path) if path else t + ' 未找到')
         show(c)
 
 

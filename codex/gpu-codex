@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 1 || "${1:-}" == ls ]]; then
+    echo 'Usage: gpu-codex [session]. List sessions with gpu-tmux ls.' >&2
+    exit 2
+fi
+exec "$HOME/.local/share/server-init/bin/gpu-tmux" --codex "${1:-codex}"
